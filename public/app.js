@@ -7,6 +7,7 @@ const socket = io(CONFIG.SOCKET_SERVER);
 const createRoomButton = document.getElementById("createRoom");
 const joinRoomButton = document.getElementById("joinRoom");
 const roomCodeInput = document.getElementById("roomCode");
+const pasteCodeBtn = document.getElementById("pasteCodeBtn");
 const status = document.getElementById("status");
 
 const createSection = document.getElementById("createSection");
@@ -1234,6 +1235,21 @@ joinRoomButton.addEventListener("click", () => {
         username: getStoredUsername()
     });
 });
+
+// Colar código da área de transferência
+if (pasteCodeBtn) {
+    pasteCodeBtn.addEventListener("click", async () => {
+        try {
+            const text = await navigator.clipboard.readText();
+            if (text) {
+                roomCodeInput.value = text.trim().substring(0, 8).toUpperCase();
+                roomCodeInput.focus();
+            }
+        } catch (err) {
+            console.warn("Não foi possível acessar a área de transferência:", err);
+        }
+    });
+}
 
 // Copiar Código da Sala
 copyRoomCodeButton.addEventListener("click", async () => {

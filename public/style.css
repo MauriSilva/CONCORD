@@ -107,6 +107,46 @@ input:focus {
     border-color: #5865f2;
 }
 
+/* Wrapper do input com botão de colar */
+.input-paste-wrapper {
+    position: relative;
+    width: 100%;
+    margin-bottom: 12px;
+}
+
+.input-paste-wrapper input {
+    margin-bottom: 0;
+    padding-right: 44px;
+}
+
+.paste-btn {
+    position: absolute;
+    right: 6px;
+    top: 50%;
+    transform: translateY(-50%);
+    background: #2a2d31;
+    border: none;
+    border-radius: 6px;
+    color: #b5bac1;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+}
+
+.paste-btn:hover {
+    background: #5865f2;
+    color: #fff;
+}
+
+.paste-btn:active {
+    transform: translateY(-50%) scale(0.92);
+}
+
 .hidden {
     display: none !important;
 }
