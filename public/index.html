@@ -188,28 +188,65 @@
 
                 </div>
 
-                <!-- COLUNA DIREITA: CHAT DA SALA -->
-                <div id="chatSection" class="chat-card">
+                <!-- COLUNA DIREITA: CHAT DA SALA + CANAL DE VOZ (DESKTOP) -->
+                <div class="sidebar-column">
 
-                    <div class="chat-header">
-                        <div class="chat-title">
-                            💬 Chat da Sala
+                    <div id="chatSection" class="chat-card">
+
+                        <div class="chat-header">
+                            <div class="chat-title">
+                                💬 Chat da Sala
+                            </div>
+                            <span id="chatParticipants" class="chat-participants">
+                                1 pessoa
+                            </span>
                         </div>
-                        <span id="chatParticipants" class="chat-participants">
-                            1 pessoa
-                        </span>
+
+                        <div id="chatMessages" class="chat-messages" role="log" aria-live="polite">
+                            <!-- Mensagens adicionadas dinamicamente -->
+                        </div>
+
+                        <form id="chatForm" class="chat-form">
+                            <input type="text" id="chatInput" placeholder="Envie uma mensagem..." maxlength="300" autocomplete="off">
+                            <button type="submit" id="chatSendButton" class="chat-send-btn">
+                                Enviar
+                            </button>
+                        </form>
+
                     </div>
 
-                    <div id="chatMessages" class="chat-messages" role="log" aria-live="polite">
-                        <!-- Mensagens adicionadas dinamicamente -->
-                    </div>
+                    <!-- CANAL DE VOZ (VISÍVEL APENAS NO CONCORD DESKTOP) -->
+                    <div id="voiceSection" class="voice-card hidden">
+                        <div class="voice-header">
+                            <div class="voice-title">
+                                🎙️ Canal de Voz
+                            </div>
+                            <span id="voiceCountBadge" class="voice-count-badge">
+                                0 na call
+                            </span>
+                        </div>
 
-                    <form id="chatForm" class="chat-form">
-                        <input type="text" id="chatInput" placeholder="Envie uma mensagem..." maxlength="300" autocomplete="off">
-                        <button type="submit" id="chatSendButton" class="chat-send-btn">
-                            Enviar
-                        </button>
-                    </form>
+                        <div id="voiceParticipantsList" class="voice-participants-list">
+                            <div class="voice-empty-hint">Ninguém no canal de voz ainda.</div>
+                        </div>
+
+                        <div class="voice-actions">
+                            <button type="button" id="joinVoiceBtn" class="voice-join-btn">
+                                🎙️ Juntar-se ao canal de voz
+                            </button>
+                            <div id="voiceActiveControls" class="voice-active-controls hidden">
+                                <button type="button" id="toggleMuteBtn" class="voice-ctrl-btn" title="Mutar/Desmutar microfone">
+                                    🎤 Mutar
+                                </button>
+                                <button type="button" id="toggleDeafenBtn" class="voice-ctrl-btn" title="Desativar/Ativar áudio recebido">
+                                    🎧 Áudio
+                                </button>
+                                <button type="button" id="leaveVoiceBtn" class="voice-leave-btn" title="Sair do canal de voz">
+                                    📴 Sair
+                                </button>
+                            </div>
+                        </div>
+                    </div>
 
                 </div>
 

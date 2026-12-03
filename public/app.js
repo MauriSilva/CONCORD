@@ -20,6 +20,21 @@ const copyRoomCodeButton = document.getElementById("copyRoomCode");
 const participantsBadge = document.getElementById("participantsBadge");
 const streamStatusBadge = document.getElementById("streamStatusBadge");
 
+// Canal de Voz (Apenas Concord Desktop)
+const isConcordDesktop = Boolean(window.concordDesktop && window.concordDesktop.isDesktop);
+const voiceSection = document.getElementById("voiceSection");
+const voiceCountBadge = document.getElementById("voiceCountBadge");
+const voiceParticipantsList = document.getElementById("voiceParticipantsList");
+const joinVoiceBtn = document.getElementById("joinVoiceBtn");
+const voiceActiveControls = document.getElementById("voiceActiveControls");
+const toggleMuteBtn = document.getElementById("toggleMuteBtn");
+const toggleDeafenBtn = document.getElementById("toggleDeafenBtn");
+const leaveVoiceBtn = document.getElementById("leaveVoiceBtn");
+
+if (isConcordDesktop && voiceSection) {
+    voiceSection.classList.remove("hidden");
+}
+
 // Palco e Vídeo
 const statsBar = document.getElementById("statsBar");
 const resolution = document.getElementById("resolution");
@@ -1265,6 +1280,7 @@ copyRoomCodeButton.addEventListener("click", async () => {
 socket.on("room-joined", (data) => {
     currentRoomCode = data.roomCode;
     roomParticipants = data.participants || [];
+    voiceParticipants = data.voiceParticipants || [];
     currentStreamerId = data.currentStreamer || null;
     myId = data.myId || socket.id;
 
@@ -1281,6 +1297,7 @@ socket.on("room-joined", (data) => {
     chatMessages.innerHTML = '<div class="chat-empty-hint">Nenhuma mensagem ainda. Diga oi para o grupo!</div>';
 
     updateRoomUI();
+    renderVoiceParticipants();
 });
 
 // Outro usuário entrou na sala
@@ -1366,11 +1383,14 @@ function resetRoomInterface(message = "") {
         stopBroadcasting();
     }
     stopReceivingStream();
+    leaveVoice(false);
 
     currentRoomCode = null;
     currentStreamerId = null;
     isBroadcasting = false;
     roomParticipants = [];
+    voiceParticipants = [];
+    renderVoiceParticipants();
 
     roomCodeDisplay.textContent = "--------";
     roomCodeInput.value = "";
@@ -1398,4 +1418,427 @@ socket.on("connect", () => {
 
 socket.on("disconnect", () => {
     console.log("Desconectado do servidor.");
+    leaveVoice(false);
 });
+
+// ========================================
+// CANAL DE VOZ (APENAS CONCORD DESKTOP)
+// ========================================
+let isInVoice = false;
+let isVoiceMuted = false;
+let isVoiceDeafened = false;
+let voiceLocalStream = null;
+let voiceParticipants = [];
+const voicePeers = new Map();
+const voiceAudioElements = new Map();
+const voicePendingCandidates = new Map();
+
+let voiceAnalyserCtx = null;
+let voiceAnalysers = new Map(); // peerId ("local" ou socketId) -> { analyser, dataArray }
+let voiceSpeakingInterval = null;
+
+function renderVoiceParticipants() {
+    if (!isConcordDesktop || !voiceSection) return;
+
+    if (voiceCountBadge) {
+        const count = voiceParticipants.length;
+        voiceCountBadge.textContent = count === 1 ? "1 na call" : `${count} na call`;
+    }
+
+    if (!voiceParticipantsList) return;
+    voiceParticipantsList.innerHTML = "";
+
+    if (voiceParticipants.length === 0) {
+        voiceParticipantsList.innerHTML = '<div class="voice-empty-hint">Ninguém no canal de voz ainda.</div>';
+        return;
+    }
+
+    voiceParticipants.forEach((p) => {
+        const item = document.createElement("div");
+        item.className = "voice-user-item";
+        item.dataset.peerId = p.id === myId ? "local" : p.id;
+
+        const info = document.createElement("div");
+        info.className = "voice-user-info";
+
+        const avatar = document.createElement("div");
+        avatar.className = "voice-user-avatar";
+        avatar.textContent = (p.name || "?").charAt(0).toUpperCase();
+
+        const nameSpan = document.createElement("span");
+        nameSpan.className = "voice-user-name";
+        nameSpan.textContent = p.id === myId ? `${p.name} (Você)` : p.name;
+
+        info.appendChild(avatar);
+        info.appendChild(nameSpan);
+
+        const statusSpan = document.createElement("span");
+        statusSpan.className = "voice-user-status";
+        if (p.deafened) {
+            statusSpan.textContent = "🔇🎧";
+            statusSpan.title = "Áudio e microfone desativados";
+        } else if (p.muted) {
+            statusSpan.textContent = "🔇";
+            statusSpan.title = "Microfone mutado";
+        } else {
+            statusSpan.textContent = "🎙️";
+            statusSpan.title = "Conectado";
+        }
+
+        item.appendChild(info);
+        item.appendChild(statusSpan);
+        voiceParticipantsList.appendChild(item);
+    });
+}
+
+function updateVoiceControlsUI() {
+    if (!isConcordDesktop) return;
+
+    if (joinVoiceBtn && voiceActiveControls) {
+        if (isInVoice) {
+            joinVoiceBtn.classList.add("hidden");
+            voiceActiveControls.classList.remove("hidden");
+        } else {
+            joinVoiceBtn.classList.remove("hidden");
+            voiceActiveControls.classList.add("hidden");
+        }
+    }
+
+    if (toggleMuteBtn) {
+        toggleMuteBtn.textContent = isVoiceMuted ? "🔇 Mutado" : "🎤 Mutar";
+        toggleMuteBtn.classList.toggle("active-danger", isVoiceMuted);
+    }
+
+    if (toggleDeafenBtn) {
+        toggleDeafenBtn.textContent = isVoiceDeafened ? "🔇 Áudio Off" : "🎧 Áudio";
+        toggleDeafenBtn.classList.toggle("active-danger", isVoiceDeafened);
+    }
+}
+
+function registerSpeakingAnalyser(peerKey, stream) {
+    try {
+        if (!voiceAnalyserCtx || voiceAnalyserCtx.state === "closed") {
+            voiceAnalyserCtx = new (window.AudioContext || window.webkitAudioContext)();
+        }
+        if (voiceAnalyserCtx.state === "suspended") {
+            voiceAnalyserCtx.resume().catch(() => {});
+        }
+        const source = voiceAnalyserCtx.createMediaStreamSource(stream);
+        const analyser = voiceAnalyserCtx.createAnalyser();
+        analyser.fftSize = 256;
+        source.connect(analyser);
+        voiceAnalysers.set(peerKey, {
+            analyser,
+            dataArray: new Uint8Array(analyser.frequencyBinCount)
+        });
+
+        if (!voiceSpeakingInterval) {
+            voiceSpeakingInterval = setInterval(() => {
+                voiceAnalysers.forEach((entry, key) => {
+                    entry.analyser.getByteFrequencyData(entry.dataArray);
+                    let sum = 0;
+                    for (let i = 0; i < entry.dataArray.length; i++) {
+                        sum += entry.dataArray[i];
+                    }
+                    const avg = sum / entry.dataArray.length;
+                    const el = voiceParticipantsList?.querySelector(`[data-peer-id="${key}"]`);
+                    if (el) {
+                        const isMutedLocal = key === "local" && isVoiceMuted;
+                        el.classList.toggle("speaking", !isMutedLocal && avg > 12);
+                    }
+                });
+            }, 120);
+        }
+    } catch (err) {
+        console.warn("[Voice] Não foi possível iniciar detector de fala:", err);
+    }
+}
+
+function stopSpeakingMonitor() {
+    if (voiceSpeakingInterval) {
+        clearInterval(voiceSpeakingInterval);
+        voiceSpeakingInterval = null;
+    }
+    voiceAnalysers.clear();
+    if (voiceAnalyserCtx) {
+        try { voiceAnalyserCtx.close(); } catch (e) {}
+        voiceAnalyserCtx = null;
+    }
+}
+
+function closeVoicePeer(peerId) {
+    const pc = voicePeers.get(peerId);
+    if (pc) {
+        try { pc.close(); } catch (e) {}
+        voicePeers.delete(peerId);
+    }
+
+    const audioEl = voiceAudioElements.get(peerId);
+    if (audioEl) {
+        try {
+            audioEl.pause();
+            audioEl.srcObject = null;
+            audioEl.remove();
+        } catch (e) {}
+        voiceAudioElements.delete(peerId);
+    }
+
+    voicePendingCandidates.delete(peerId);
+    voiceAnalysers.delete(peerId);
+}
+
+function createVoicePeerConnection(peerId, shouldCreateOffer) {
+    closeVoicePeer(peerId);
+
+    const pc = new RTCPeerConnection({
+        iceServers: [{ urls: "stun:stun.l.google.com:19302" }]
+    });
+
+    voicePeers.set(peerId, pc);
+
+    if (voiceLocalStream) {
+        voiceLocalStream.getAudioTracks().forEach((track) => {
+            pc.addTrack(track, voiceLocalStream);
+        });
+    }
+
+    pc.onicecandidate = (event) => {
+        if (event.candidate) {
+            socket.emit("voice-candidate", {
+                targetId: peerId,
+                candidate: event.candidate
+            });
+        }
+    };
+
+    pc.ontrack = (event) => {
+        const remoteStream = event.streams[0];
+        if (!remoteStream) return;
+
+        let audioEl = voiceAudioElements.get(peerId);
+        if (!audioEl) {
+            audioEl = document.createElement("audio");
+            audioEl.autoplay = true;
+            audioEl.playsInline = true;
+            audioEl.style.display = "none";
+            document.body.appendChild(audioEl);
+            voiceAudioElements.set(peerId, audioEl);
+        }
+
+        audioEl.srcObject = remoteStream;
+        audioEl.muted = isVoiceDeafened;
+        audioEl.play().catch((err) => {
+            if (err.name !== "AbortError") {
+                console.warn("[Voice] Erro ao reproduzir áudio remoto:", err);
+            }
+        });
+
+        registerSpeakingAnalyser(peerId, remoteStream);
+    };
+
+    pc.onconnectionstatechange = () => {
+        if (pc.connectionState === "failed" || pc.connectionState === "closed") {
+            console.log(`[Voice] Conexão de voz com ${peerId} encerrada (${pc.connectionState}).`);
+        }
+    };
+
+    if (shouldCreateOffer) {
+        pc.createOffer()
+            .then((offer) => pc.setLocalDescription(offer))
+            .then(() => {
+                socket.emit("voice-offer", {
+                    targetId: peerId,
+                    offer: pc.localDescription
+                });
+            })
+            .catch((err) => {
+                console.error("[Voice] Erro ao criar oferta de voz:", err);
+            });
+    }
+
+    return pc;
+}
+
+async function joinVoice() {
+    if (!isConcordDesktop || !currentRoomCode || isInVoice) return;
+
+    try {
+        voiceLocalStream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+                echoCancellation: true,
+                noiseSuppression: true,
+                autoGainControl: true
+            },
+            video: false
+        });
+
+        isInVoice = true;
+        isVoiceMuted = false;
+        isVoiceDeafened = false;
+
+        registerSpeakingAnalyser("local", voiceLocalStream);
+        updateVoiceControlsUI();
+        socket.emit("join-voice");
+    } catch (err) {
+        console.error("[Voice] Erro ao acessar microfone:", err);
+        alert("Não foi possível acessar o microfone: " + err.message);
+        leaveVoice(false);
+    }
+}
+
+function leaveVoice(emitToServer = true) {
+    stopSpeakingMonitor();
+
+    for (const peerId of Array.from(voicePeers.keys())) {
+        closeVoicePeer(peerId);
+    }
+    voicePeers.clear();
+    voiceAudioElements.clear();
+    voicePendingCandidates.clear();
+
+    if (voiceLocalStream) {
+        voiceLocalStream.getTracks().forEach((t) => t.stop());
+        voiceLocalStream = null;
+    }
+
+    const wasInVoice = isInVoice;
+    isInVoice = false;
+    isVoiceMuted = false;
+    isVoiceDeafened = false;
+    updateVoiceControlsUI();
+
+    if (emitToServer && wasInVoice && currentRoomCode) {
+        socket.emit("leave-voice");
+    }
+}
+
+function toggleVoiceMute() {
+    if (!isInVoice || !voiceLocalStream) return;
+    isVoiceMuted = !isVoiceMuted;
+    voiceLocalStream.getAudioTracks().forEach((t) => {
+        t.enabled = !isVoiceMuted;
+    });
+    updateVoiceControlsUI();
+    socket.emit("voice-state-update", {
+        muted: isVoiceMuted,
+        deafened: isVoiceDeafened
+    });
+}
+
+function toggleVoiceDeafen() {
+    if (!isInVoice) return;
+    isVoiceDeafened = !isVoiceDeafened;
+
+    voiceAudioElements.forEach((audioEl) => {
+        audioEl.muted = isVoiceDeafened;
+    });
+
+    if (isVoiceDeafened && !isVoiceMuted) {
+        isVoiceMuted = true;
+        if (voiceLocalStream) {
+            voiceLocalStream.getAudioTracks().forEach((t) => {
+                t.enabled = false;
+            });
+        }
+    }
+
+    updateVoiceControlsUI();
+    socket.emit("voice-state-update", {
+        muted: isVoiceMuted,
+        deafened: isVoiceDeafened
+    });
+}
+
+if (isConcordDesktop) {
+    if (joinVoiceBtn) joinVoiceBtn.addEventListener("click", joinVoice);
+    if (leaveVoiceBtn) leaveVoiceBtn.addEventListener("click", () => leaveVoice(true));
+    if (toggleMuteBtn) toggleMuteBtn.addEventListener("click", toggleVoiceMute);
+    if (toggleDeafenBtn) toggleDeafenBtn.addEventListener("click", toggleVoiceDeafen);
+
+    socket.on("voice-joined", (data) => {
+        voiceParticipants = data.voiceParticipants || [];
+        renderVoiceParticipants();
+
+        // Quem acabou de entrar inicia oferta para quem já está na call
+        voiceParticipants.forEach((p) => {
+            if (p.id !== myId && isInVoice) {
+                createVoicePeerConnection(p.id, true);
+            }
+        });
+    });
+
+    socket.on("voice-user-joined", (data) => {
+        voiceParticipants = data.voiceParticipants || [];
+        renderVoiceParticipants();
+    });
+
+    socket.on("voice-user-left", (data) => {
+        voiceParticipants = data.voiceParticipants || [];
+        closeVoicePeer(data.id);
+        renderVoiceParticipants();
+    });
+
+    socket.on("voice-state-updated", (data) => {
+        voiceParticipants = data.voiceParticipants || [];
+        renderVoiceParticipants();
+    });
+
+    socket.on("voice-offer", async (data) => {
+        if (!isInVoice || !voiceLocalStream || !data || !data.fromId || !data.offer) return;
+
+        try {
+            const pc = createVoicePeerConnection(data.fromId, false);
+            await pc.setRemoteDescription(new RTCSessionDescription(data.offer));
+
+            const queued = voicePendingCandidates.get(data.fromId) || [];
+            for (const c of queued) {
+                await pc.addIceCandidate(new RTCIceCandidate(c));
+            }
+            voicePendingCandidates.delete(data.fromId);
+
+            const answer = await pc.createAnswer();
+            await pc.setLocalDescription(answer);
+            socket.emit("voice-answer", {
+                targetId: data.fromId,
+                answer: pc.localDescription
+            });
+        } catch (err) {
+            console.error("[Voice] Erro ao processar voice-offer:", err);
+        }
+    });
+
+    socket.on("voice-answer", async (data) => {
+        if (!isInVoice || !data || !data.fromId || !data.answer) return;
+
+        const pc = voicePeers.get(data.fromId);
+        if (!pc) return;
+
+        try {
+            await pc.setRemoteDescription(new RTCSessionDescription(data.answer));
+            const queued = voicePendingCandidates.get(data.fromId) || [];
+            for (const c of queued) {
+                await pc.addIceCandidate(new RTCIceCandidate(c));
+            }
+            voicePendingCandidates.delete(data.fromId);
+        } catch (err) {
+            console.error("[Voice] Erro ao processar voice-answer:", err);
+        }
+    });
+
+    socket.on("voice-candidate", async (data) => {
+        if (!isInVoice || !data || !data.fromId || !data.candidate) return;
+
+        const pc = voicePeers.get(data.fromId);
+        if (pc && pc.remoteDescription) {
+            try {
+                await pc.addIceCandidate(new RTCIceCandidate(data.candidate));
+            } catch (err) {
+                console.warn("[Voice] Erro ao adicionar ICE candidate:", err);
+            }
+        } else {
+            const list = voicePendingCandidates.get(data.fromId) || [];
+            list.push(data.candidate);
+            voicePendingCandidates.set(data.fromId, list);
+        }
+    });
+}

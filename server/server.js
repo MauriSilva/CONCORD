@@ -63,6 +63,7 @@ function removeUserFromRoom(socket, disconnected = false) {
     const userName = user?.name || "Participante";
 
     room.participants.delete(socket.id);
+    const wasInVoice = room.voiceParticipants.delete(socket.id);
 
     if (!disconnected) {
         socket.leave(roomCode);
@@ -82,6 +83,15 @@ function removeUserFromRoom(socket, disconnected = false) {
         rooms.delete(roomCode);
         console.log(`Sala ${roomCode} encerrada (sem participantes).`);
     } else {
+        // Se estava no canal de voz, avisa os demais
+        if (wasInVoice) {
+            io.to(roomCode).emit("voice-user-left", {
+                id: socket.id,
+                name: userName,
+                voiceParticipants: Array.from(room.voiceParticipants.values())
+            });
+        }
+
         // Notifica os demais participantes
         const remainingList = Array.from(room.participants.values());
         io.to(roomCode).emit("user-left", {
@@ -114,6 +124,7 @@ io.on("connection", (socket) => {
         const room = {
             code: roomCode,
             participants: new Map(),
+            voiceParticipants: new Map(),
             currentStreamer: null
         };
 
@@ -130,6 +141,7 @@ io.on("connection", (socket) => {
         socket.emit("room-joined", {
             roomCode,
             participants: Array.from(room.participants.values()),
+            voiceParticipants: [],
             currentStreamer: null,
             currentStreamerName: null,
             myId: socket.id
@@ -192,6 +204,7 @@ io.on("connection", (socket) => {
         socket.emit("room-joined", {
             roomCode,
             participants: participantsList,
+            voiceParticipants: Array.from(room.voiceParticipants.values()),
             currentStreamer: room.currentStreamer,
             currentStreamerName: streamerName,
             myId: socket.id
@@ -282,6 +295,109 @@ io.on("connection", (socket) => {
         // data: { targetId, candidate }
         if (!data || !data.targetId || !data.candidate) return;
         io.to(data.targetId).emit("webrtc-candidate", {
+            fromId: socket.id,
+            candidate: data.candidate
+        });
+    });
+
+    // ========================================
+    // CANAL DE VOZ (APENAS DESKTOP)
+    // ========================================
+    socket.on("join-voice", () => {
+        const found = findRoomBySocketId(socket.id);
+        if (!found) return;
+
+        const { roomCode, room } = found;
+        const user = room.participants.get(socket.id);
+        const userName = user?.name || "Participante";
+
+        if (!room.voiceParticipants.has(socket.id)) {
+            room.voiceParticipants.set(socket.id, {
+                id: socket.id,
+                name: userName,
+                muted: false,
+                deafened: false
+            });
+        }
+
+        const voiceList = Array.from(room.voiceParticipants.values());
+        console.log(`${userName} entrou no canal de voz da sala ${roomCode} (${voiceList.length} na call)`);
+
+        socket.emit("voice-joined", {
+            voiceParticipants: voiceList
+        });
+
+        socket.to(roomCode).emit("voice-user-joined", {
+            id: socket.id,
+            name: userName,
+            voiceParticipants: voiceList
+        });
+
+        io.to(roomCode).emit("chat-system-message", `${userName} entrou no canal de voz.`);
+    });
+
+    socket.on("leave-voice", () => {
+        const found = findRoomBySocketId(socket.id);
+        if (!found) return;
+
+        const { roomCode, room } = found;
+        if (!room.voiceParticipants.has(socket.id)) return;
+
+        const userName = room.participants.get(socket.id)?.name || "Participante";
+        room.voiceParticipants.delete(socket.id);
+
+        const voiceList = Array.from(room.voiceParticipants.values());
+        console.log(`${userName} saiu do canal de voz da sala ${roomCode}`);
+
+        io.to(roomCode).emit("voice-user-left", {
+            id: socket.id,
+            name: userName,
+            voiceParticipants: voiceList
+        });
+
+        io.to(roomCode).emit("chat-system-message", `${userName} saiu do canal de voz.`);
+    });
+
+    socket.on("voice-state-update", (data) => {
+        const found = findRoomBySocketId(socket.id);
+        if (!found) return;
+
+        const { roomCode, room } = found;
+        const vp = room.voiceParticipants.get(socket.id);
+        if (!vp) return;
+
+        if (data && typeof data === "object") {
+            if (typeof data.muted === "boolean") vp.muted = data.muted;
+            if (typeof data.deafened === "boolean") vp.deafened = data.deafened;
+        }
+
+        io.to(roomCode).emit("voice-state-updated", {
+            id: socket.id,
+            muted: vp.muted,
+            deafened: vp.deafened,
+            voiceParticipants: Array.from(room.voiceParticipants.values())
+        });
+    });
+
+    socket.on("voice-offer", (data) => {
+        if (!data || !data.targetId || !data.offer) return;
+        io.to(data.targetId).emit("voice-offer", {
+            fromId: socket.id,
+            offer: data.offer
+        });
+    });
+
+    socket.on("voice-answer", (data) => {
+        if (!data || !data.targetId || !data.answer) return;
+        io.to(data.targetId).emit("voice-answer", {
+            fromId: socket.id,
+            answer: data.answer
+        });
+    });
+
+    socket.on("voice-candidate", (data) => {
+        if (!data || !data.targetId || !data.candidate) return;
+        io.to(data.targetId).emit("voice-candidate", {
             fromId: socket.id,
             candidate: data.candidate
         });
